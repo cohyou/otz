@@ -4,6 +4,9 @@ use crate::{
     completion::{subst::{Subst, Var}, CompletionError}, context::Context, equation::Equation, id::{OperId, TypeId, VarId}, instance::{Elem, Instance}, symbol_table::Names, term::{Term, TermInner}
 };
 
+// 以下の 2 つの定義は、P. Schultz, R. Wisnesky, "Algebraic Data Integration"
+// (arXiv:1503.03571) の 4.3 節（Uber-flower Queries）からの引用。
+
 /// A tableau over a schema S is a pair of:
 /// • a context over S, called the for clause, fr and
 /// • a set of quantifier-free equations between terms in Terms(S,fr), called the where clause wh.
@@ -21,6 +24,14 @@ pub struct Query(pub Vec<QueryEntity>);
 
 /// tableau (fr, wh)。#for の型付き変数の context と、#where の等式の連言。
 /// Uber-flower の各エンティティの条件にも、アクションの適用条件 Q_a にも使う。
+///
+/// 出典: Schultz & Wisnesky, "Algebraic Data Integration"（arXiv:1503.03571）の 4.3 節。
+/// context は 3 節の定義（変数と sort の組の有限集合で、同じ変数に 2 つの sort は付かない）。
+/// 論文との違い:
+/// - 論文は uber-flower の for 節の変数を entity に限ることを通常要求する（4.3 節）が、
+///   ここでは検査していない（バックログ C-04）。
+/// - マッチの行き先は、論文の eval（5.4.1 節）では ⟦I_EA⟧ の元だが、
+///   ここでは生成元に限る（ADR-0005。外部キーが全域的なら一致する。検査は #17）。
 #[derive(Default, Debug, Clone)]
 pub struct Tableau {
     pub fr: Context,
@@ -186,7 +197,8 @@ impl Match {
 ///   各変数の行き先を I.elems の順（#elem で宣言した順）に並べたときの辞書式順序。
 ///   VarId の小さい変数ほど上位の桁になる。
 ///
-/// Uber-flower の評価では、マッチが eval(Q)(I)(t) の生成元になる:
+/// Uber-flower の評価では、マッチが eval(Q)(I)(t) の生成元になる
+/// （Schultz & Wisnesky, arXiv:1503.03571 の 5.4.1 節）:
 /// eval(Q)(I)(t) := { [v_i → e_i] | I ⊢ eq[v_i → e_i], ∀eq ∈ wh(t), ∀e_i ∈ I_EA(s_i) }
 pub fn matches(instance: &Instance, tableau: &Tableau) -> Result<Vec<Match>, CompletionError> {
     let Tableau { fr, wh } = tableau;
