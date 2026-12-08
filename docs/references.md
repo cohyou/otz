@@ -6,7 +6,7 @@
 
 - [OTZ repository](https://github.com/cohyou/otz) — 対象リポジトリ（`main` の主要モジュールのみ部分確認）
 - [Algebraic Databases に関する arXiv:1602.03501](https://arxiv.org/abs/1602.03501)
-- [Algebraic Databases 関連 arXiv:1503.03571](https://arxiv.org/abs/1503.03571)
+- [P. Schultz, R. Wisnesky, "Algebraic Data Integration", arXiv:1503.03571](https://arxiv.org/abs/1503.03571) — tableau・uber-flower の定義は 4.3 節、frozen instance も 4.3 節、eval の定義は 5.4.1 節（`src/eval.rs` の `Tableau` / `matches`）
 - [関連 arXiv:2501.02413](https://arxiv.org/abs/2501.02413)
 - [関連 arXiv:1803.05316](https://arxiv.org/abs/1803.05316) — 特に章 1,2,4,5,6,7 のモデル解釈を検討
 - [Monad instances に関する arXiv:1209.1011](https://arxiv.org/abs/1209.1011)
