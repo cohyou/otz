@@ -3,7 +3,7 @@ use std::rc::Rc;
 use combine::{attempt, parser::char::spaces, sep_end_by, Parser, Stream};
 
 use crate::{
-    context_table::CtxtTable, equation::Equation, id::{OperId, TypeId}, instance::{Elem, Instance},
+    context_table::CtxtTable, equation::Equation, id::{OperId, TypeId}, instance::Instance, oper::Oper,
     parser::{
         data_decl::data_decl_parser, elem_decl::elem_decl_parser, schema_decl::schema_decl_parser,
     },
@@ -21,7 +21,11 @@ where
     #[derive(Clone)]
     enum Decl {
         Schema(Schema),
-        Elem(Vec<Elem>),
+        // Vec<Elem> ではなく Vec<Oper> にしている（typo ではない）。
+        // #elem の宣言から Elem::Subst が出てくることはなく、
+        // エンティティ ID は下の map で Instance::add_entity が割り当てるので、
+        // パーサーは定数記号（名前と型）だけを返す。
+        Elem(Vec<Oper>),
         Data(Equation),
     }
 
@@ -40,8 +44,11 @@ where
         for decl in decls {
             match decl {
                 Decl::Schema(sch) => instance.schema = sch,
-                Decl::Elem(elems) => {
-                    instance.elems.extend(elems);
+                // #elem の宣言順にエンティティ ID を割り当てる
+                Decl::Elem(opers) => {
+                    for oper in opers {
+                        instance.add_entity(oper);
+                    }
                 }
                 Decl::Data(eq) => instance.data.push(eq),
             }
