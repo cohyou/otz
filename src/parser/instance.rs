@@ -21,6 +21,10 @@ where
     #[derive(Clone)]
     enum Decl {
         Schema(Schema),
+        // Vec<Elem> ではなく Vec<Oper> にしている（typo ではない）。
+        // #elem の宣言から Elem::Subst が出てくることはなく、
+        // エンティティ ID は下の map で Instance::add_entity が割り当てるので、
+        // パーサーは定数記号（名前と型）だけを返す。
         Elem(Vec<Oper>),
         Data(Equation),
     }
