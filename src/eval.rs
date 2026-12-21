@@ -1,7 +1,7 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::{BTreeMap, HashMap}, rc::Rc};
 
 use crate::{
-    completion::{subst::{Subst, Var}, CompletionError}, context::Context, equation::Equation, id::{OperId, TypeId, VarId}, instance::{Elem, Instance}, symbol_table::Names, term::{Term, TermInner}
+    completion::{subst::{Subst, Var}, CompletionError}, context::Context, equation::Equation, id::{EntityId, OperId, TypeId, VarId}, instance::{Elem, Instance}, symbol_table::Names, term::{Term, TermInner}
 };
 
 // 以下の 2 つの定義は、P. Schultz, R. Wisnesky, "Algebraic Data Integration"
@@ -68,7 +68,7 @@ pub fn eval(instance: Instance, query: Query) -> Result<Instance, CompletionErro
     .collect::<Result<Vec<_>, _>>()?;
 
     let elems = matches.into_iter().flatten().map(|m| {
-        Elem::Subst(m.into_subst())
+        Elem::Subst(m.to_subst(&saturated))
     }).collect::<Vec<_>>();
 
     // #return・#keys の値の正規化にも、マッチの判定と同じ規則（データ + スキーマの公理）を使う
@@ -159,28 +159,46 @@ pub fn eval(instance: Instance, query: Query) -> Result<Instance, CompletionErro
         schema: instance.schema,
         elems: elems,
         data: data,
+        // 出力の要素はマッチ（Elem::Subst）で、エンティティ ID はまだ割り当てない
+        next_entity_id: Default::default(),
     })
 }
 
 /// クエリのマッチ（証人）。frozen instance F_Q からインスタンス I への準同型
-/// m: F_Q → I を、#for の各変数の行き先（I の要素）で表したもの。
-/// 異なる変数が同じ要素に移ってもよい（非単射のマッチ）。
-#[derive(Clone, Debug, PartialEq)]
-pub struct Match(Subst);
+/// m: F_Q → I を、#for の各変数の行き先（I のエンティティの永続 ID）で表したもの。
+/// 異なる変数が同じエンティティに移ってもよい（非単射のマッチ）。
+/// アクションの Patch（バックログ D-02）は、ここから対象のエンティティ ID を受け取る。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match(BTreeMap<VarId, EntityId>);
 
 impl Match {
-    /// 変数 var の行き先の要素
+    /// 変数 var の行き先のエンティティ
     #[allow(dead_code)]
-    pub fn get(&self, var: &VarId) -> Option<&Rc<TermInner>> {
-        self.0.0.get(&Var::Id(var.clone()))
+    pub fn get(&self, var: &VarId) -> Option<EntityId> {
+        self.0.get(var).copied()
     }
 
-    pub fn as_subst(&self) -> &Subst {
-        &self.0
+    /// (変数, 行き先) を VarId の昇順に列挙する
+    #[allow(dead_code)]
+    pub fn iter(&self) -> impl Iterator<Item = (&VarId, &EntityId)> {
+        self.0.iter()
     }
 
-    pub fn into_subst(self) -> Subst {
-        self.0
+    /// 各変数を、行き先のエンティティを表す定数の項に置き換える代入。
+    /// 等式の判定や Uber-flower の出力の組み立てに使う。
+    /// instance は、このマッチを列挙したインスタンス（そこに無い ID が含まれていれば panic）。
+    pub fn to_subst(&self, instance: &Instance) -> Subst {
+        let map = self
+            .0
+            .iter()
+            .map(|(var, id)| {
+                let term = instance
+                    .entity_term(*id)
+                    .unwrap_or_else(|| panic!("entity {:?} is not in the instance", id));
+                (Var::Id(var.clone()), term)
+            })
+            .collect::<HashMap<_, _>>();
+        Subst::new(map)
     }
 }
 
@@ -190,11 +208,12 @@ impl Match {
 ///
 /// を列挙する。Q は tableau で、fr は型付き変数の context（#for）、wh は等式の連言（#where）。
 ///
-/// - 変数の行き先は、I の生成元（#elem で宣言した要素）のうち型が合うもの。
+/// - 変数の行き先は、I のエンティティ（#elem で宣言した生成元）のうち型が合うもの。
+///   マッチはその永続 ID（EntityId）を持つ。
 /// - wh の各等式は、データの等式とスキーマの公理から導けるかで判定する
 ///   （Instance::equality_rules）。その補完が上限までに終わらなければ CompletionError を返す。
 /// - 結果の順序は決定的: 変数を VarId の昇順（#for で宣言した順）に並べ、
-///   各変数の行き先を I.elems の順（#elem で宣言した順）に並べたときの辞書式順序。
+///   各変数の行き先を I のエンティティの順（#elem で宣言した順）に並べたときの辞書式順序。
 ///   VarId の小さい変数ほど上位の桁になる。
 ///
 /// Uber-flower の評価では、マッチが eval(Q)(I)(t) の生成元になる
@@ -206,21 +225,16 @@ pub fn matches(instance: &Instance, tableau: &Tableau) -> Result<Vec<Match>, Com
     // Context は HashMap で反復順が実行ごとに変わるので、VarId 順に並べてから直積を作る。
     let mut vars = fr.0.iter().collect::<Vec<_>>();
     vars.sort_by_key(|(varid, _)| *varid);
-    let substs = vars.into_iter().fold(
-        vec![Subst::default()],
+    let candidates = vars.into_iter().fold(
+        vec![Match(BTreeMap::new())],
         |partials, (varid, tp)| {
             let mut next = Vec::new();
             for partial in &partials {
-                for e in &instance.elems {
-                    if let Elem::Oper(op) = e {
-                        if op.cod.as_ref() == tp {
-                            let mut m = partial.0.clone();
-                            m.insert(
-                                Var::Id(varid.clone()),
-                                Rc::new(TermInner::Fun(op.id.clone(), vec![])),
-                            );
-                            next.push(Subst::new(m));
-                        }
+                for (id, oper) in instance.entities() {
+                    if oper.cod.as_ref() == tp {
+                        let mut m = partial.0.clone();
+                        m.insert(varid.clone(), id);
+                        next.push(Match(m));
                     }
                 }
             }
@@ -229,16 +243,17 @@ pub fn matches(instance: &Instance, tableau: &Tableau) -> Result<Vec<Match>, Com
     );
 
     if wh.is_empty() {
-        return Ok(substs.into_iter().map(Match).collect());
+        return Ok(candidates);
     }
 
     // 補完は一度だけ行い、すべての候補の判定で使い回す
     let rules = instance.equality_rules()?;
 
     // すべての等式を満たす必要がある(all)
-    let matches = substs
+    let matches = candidates
         .into_iter()
-        .filter(|subst| {
+        .filter(|candidate| {
+            let subst = &candidate.to_subst(instance);
             wh.iter().all(|eq| {
                 let left_substed = eq.left_term().substitute(subst);
                 let right_substed = eq.right_term().substitute(subst);
@@ -253,7 +268,6 @@ pub fn matches(instance: &Instance, tableau: &Tableau) -> Result<Vec<Match>, Com
                 substituted_equation.holds_under(&rules)
             })
         })
-        .map(Match)
         .collect();
     Ok(matches)
 }
@@ -270,12 +284,21 @@ mod tests {
     use crate::oper::Oper;
     use crate::r#type::Type;
 
-    fn make_oper_elem(id: usize, cod: &Type) -> Elem {
-        Elem::Oper(Oper::new(
+    fn make_oper(id: usize, cod: &Type) -> Oper {
+        Oper::new(
             OperId(id),
             Rc::new(Type::Unary(TypeId(0))),
             Rc::new(cod.clone()),
-        ))
+        )
+    }
+
+    /// 定数記号の列からエンティティを順に追加したインスタンス
+    fn instance_with(opers: Vec<Oper>) -> Instance {
+        let mut instance = Instance::default();
+        for oper in opers {
+            instance.add_entity(oper);
+        }
+        instance
     }
 
     /// #for x y: Tp のように同じ型の複数変数がある場合、
@@ -292,12 +315,7 @@ mod tests {
     #[test]
     fn test_eval_generators_cross_product_same_type() {
         let tp = Type::Unary(TypeId(1));
-        let instance = Instance {
-            names: Default::default(),
-            schema: Default::default(),
-            elems: vec![make_oper_elem(1, &tp), make_oper_elem(2, &tp)],
-            data: vec![],
-        };
+        let instance = instance_with(vec![make_oper(1, &tp), make_oper(2, &tp)]);
 
         let mut fr = Context::default();
         fr.0.insert(VarId(0), tp.clone());
@@ -331,16 +349,11 @@ mod tests {
     fn test_eval_generators_cross_product_different_types() {
         let tp1 = Type::Unary(TypeId(1));
         let tp2 = Type::Unary(TypeId(2));
-        let instance = Instance {
-            names: Default::default(),
-            schema: Default::default(),
-            elems: vec![
-                make_oper_elem(1, &tp1),
-                make_oper_elem(2, &tp1),
-                make_oper_elem(3, &tp2),
-            ],
-            data: vec![],
-        };
+        let instance = instance_with(vec![
+            make_oper(1, &tp1),
+            make_oper(2, &tp1),
+            make_oper(3, &tp2),
+        ]);
 
         let mut fr = Context::default();
         fr.0.insert(VarId(0), tp1.clone());
@@ -354,6 +367,35 @@ mod tests {
         let substs = tableau.matches(&instance).unwrap();
         // tp1の要素2つ x tp2の要素1つ = 2通り
         assert_eq!(substs.len(), 2);
+    }
+
+    /// マッチの行き先はエンティティの永続 ID で、定数記号の番号（OperId）ではない（#18）。
+    /// 項に戻すときは、そのエンティティの定数記号を使う。
+    #[test]
+    fn test_match_targets_are_entity_ids() {
+        let tp = Type::Unary(TypeId(1));
+        // OperId の順とエンティティ ID の順をわざと逆にする
+        let instance = instance_with(vec![make_oper(10, &tp), make_oper(5, &tp)]);
+
+        let mut fr = Context::default();
+        fr.0.insert(VarId(0), tp.clone());
+        let tableau = Tableau { fr, ..Default::default() };
+
+        let ms = tableau.matches(&instance).unwrap();
+        let targets = ms.iter().map(|m| m.get(&VarId(0)).unwrap()).collect::<Vec<_>>();
+        assert_eq!(targets, vec![EntityId(0), EntityId(1)]);
+
+        let terms = ms
+            .iter()
+            .map(|m| m.to_subst(&instance).sorted_entries()[0].1.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            terms,
+            vec![
+                Rc::new(TermInner::Fun(OperId(10), vec![])),
+                Rc::new(TermInner::Fun(OperId(5), vec![])),
+            ]
+        );
     }
 
     /// サンプルのインスタンス（example/instance/i.instance）とクエリを同じ記号表で読み込み、
@@ -387,15 +429,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let elem_name = |t: &TermInner| match t {
-            TermInner::Fun(id, args) if args.is_empty() => opers
+        // エンティティ ID → 定数記号 → 名前
+        let elem_name = |id: EntityId| {
+            let oper_id = instance.entity(id).unwrap().id.clone();
+            opers
                 .table
                 .borrow()
                 .iter()
-                .find(|(_, v)| *v == id)
+                .find(|(_, v)| **v == oper_id)
                 .map(|(k, _)| k.clone())
-                .unwrap(),
-            other => panic!("element expected: {:?}", other),
+                .unwrap()
         };
 
         let mut vars = query_entity.tableau.fr.0.keys().collect::<Vec<_>>();

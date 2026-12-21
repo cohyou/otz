@@ -4,13 +4,13 @@ use combine::{
 };
 
 use crate::{
-    id::{OperId, TypeId}, instance::Elem, parser::{DIRECTIVE_SIGN, elems::elems_parser}, symbol_table::SymbolTable
+    id::{OperId, TypeId}, oper::Oper, parser::{DIRECTIVE_SIGN, elems::elems_parser}, symbol_table::SymbolTable
 };
 
 pub fn elem_decl_parser<'a, Input>(
     types: &'a SymbolTable<TypeId>,
     opers: &'a SymbolTable<OperId>,
-) -> impl Parser<Input, Output = Vec<Elem>> + 'a
+) -> impl Parser<Input, Output = Vec<Oper>> + 'a
 where
     Input: Stream<Token = char> + 'a,
 {
